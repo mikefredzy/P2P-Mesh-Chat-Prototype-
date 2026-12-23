@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>P2P Mesh Chat Prototype</title>
+  <title>P2P Mesh Chat</title>
   <!-- Pure self-contained responsive CSS with system font stack (zero external CSS or module import freezes) -->
   <style>
     /* =========================================================================
@@ -141,6 +141,7 @@
     .dark .peer-card.remote:hover,.dark .peer-card.self,.dark .filter-tabs,.dark .filter-tab.active,.dark .system-pill,.dark .file-card { background:#2b2b2b; color:#eee; border-color:#555; }
     .dark .msg-bubble,.dark .msg-row.mine .msg-bubble { background:#333; color:#fff; border-color:#666; }
     .dark .demo-btn,.dark .call-btn,.dark .btn-primary-sm { background:#eee; color:#111; }
+    .demo-panel { display:none !important; }
 
     /* =========================================================================
        2. App Shell & Header
@@ -1211,18 +1212,18 @@
           <span id="bwRecvText">↓ 0 B</span>
         </div>
 
-        <div id="capacityBadge" class="pill capacity-pill">
+        <div id="capacityBadge" class="pill capacity-pill hidden">
           <span id="capacityDot" class="status-dot"></span>
           <span id="capacityText">1 / 30 users</span>
         </div>
 
-        <button id="demoToggleBtn" type="button" class="demo-btn" aria-pressed="false">
+        <button id="demoToggleBtn" type="button" class="demo-btn hidden" aria-pressed="false">
           <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path>
           </svg>
           <span>Demo Mode</span>
         </button>
-        <button id="settingsBtn" type="button" class="icon-btn" title="Settings" aria-expanded="false">⚙</button>
+        <button id="settingsBtn" type="button" class="icon-btn" title="Toggle dark mode" aria-expanded="false">☾</button>
         <button id="voiceRoomBtn" type="button" class="demo-btn" aria-pressed="false">Join Voice</button>
         <div id="settingsPopover" class="settings-popover hidden"><label><input id="darkModeToggle" type="checkbox"> Dark Mode</label></div>
       </div>
@@ -1363,7 +1364,7 @@
 (function () {
   'use strict';
 
-  var MAX_USERS = 30;
+  var MAX_USERS = Infinity;
   var MAX_IMAGE_INPUT_BYTES = 15 * 1024 * 1024;
   var MAX_IMAGE_OUTPUT_BYTES = 380 * 1024;
   var IMPORT_TIMEOUT_MS = 8000;
@@ -1431,6 +1432,7 @@
     messages: [],
     filter: 'all',
     demoEnabled: false,
+    remoteVoiceAudio: new Map(),
     simCounter: 1,
     bytesSent: 0,
     bytesReceived: 0,
@@ -1679,6 +1681,8 @@
   }
 
   function updateCapacityUI() {
+    el.capacityBadge.classList.add('hidden');
+    return;
     var total = 1 + state.peers.size;
     el.capacityText.textContent = total + ' / ' + MAX_USERS + ' users';
     if (total >= MAX_USERS) {
@@ -1769,7 +1773,7 @@
     });
 
     if (filtered.length === 0) {
-      el.chatMessages.innerHTML = '<div class="empty-feed">No messages yet. Share the same Room ID across devices or toggle Demo Mode.</div>';
+      el.chatMessages.innerHTML = '<div class="empty-feed">No messages yet. Share the same Room ID across devices to connect.</div>';
       return;
     }
 
@@ -2017,12 +2021,18 @@
 
   function stopTrysteroVoice() {
     if (!state.voiceStream) return;
+    safeSendChat({ messageId:createMessageId(), type:'call-control', callType:state.voiceMode || 'room', action:'voice-leave', from:state.myId, name:state.myName, timestamp:Date.now() });
     if (state.trysteroRoom && typeof state.trysteroRoom.removeStream === 'function') {
       try { state.trysteroRoom.removeStream(state.voiceStream); } catch (err) { console.warn('[P2PMesh] removeStream failed:', err); }
     }
     state.voiceStream.getTracks().forEach(function (track) { track.stop(); });
     state.voiceStream = null;
     state.voiceMode = null;
+  }
+
+  function stopRemoteAudio(peerId) {
+    var audio = state.remoteVoiceAudio.get(peerId);
+    if (audio) { audio.pause(); audio.srcObject = null; state.remoteVoiceAudio.delete(peerId); }
   }
 
   function handleCallControl(payload, senderId) {
@@ -2033,6 +2043,8 @@
     } else if (payload.action === 'call-hangup' || payload.action === 'call-reject') {
       stopTrysteroVoice();
       showToast(payload.action === 'call-reject' ? 'Call declined.' : 'Call ended.', 'info');
+    } else if (payload.action === 'voice-leave') {
+      stopRemoteAudio(id);
     }
   }
 
@@ -2726,6 +2738,7 @@
           var canonicalId = resolveCanonicalPeerId(peerId);
           var existing = state.peers.get(canonicalId);
           if (existing) {
+            stopRemoteAudio(existing.id);
             state.peers.delete(existing.id);
             renderPeersList();
             addSystemMessage('Peer ' + existing.name + ' (' + existing.id.slice(0, 8) + ') left the room.');
@@ -2737,6 +2750,7 @@
             var peerId = normalizePeerIdArg(context);
             if (!peerId || !stream) return;
             callAudioElement(peerId, stream);
+            state.remoteVoiceAudio.set(peerId, document.getElementById('call-audio-' + peerId));
           });
         }
 
@@ -3186,8 +3200,10 @@
   var savedDarkMode = safeGetStorage('p2p_dark_mode') === '1';
   document.documentElement.classList.toggle('dark', savedDarkMode);
   el.darkModeToggle.checked = savedDarkMode;
-  el.settingsBtn.addEventListener('click', function () { var hidden = el.settingsPopover.classList.toggle('hidden'); el.settingsBtn.setAttribute('aria-expanded', String(!hidden)); });
-  el.darkModeToggle.addEventListener('change', function () { document.documentElement.classList.toggle('dark', el.darkModeToggle.checked); safeSetStorage('p2p_dark_mode', el.darkModeToggle.checked ? '1' : '0'); });
+  function updateThemeIcon() { var dark = document.documentElement.classList.contains('dark'); el.settingsBtn.textContent = dark ? '☀' : '☾'; el.settingsBtn.title = dark ? 'Switch to light mode' : 'Switch to dark mode'; }
+  updateThemeIcon();
+  el.settingsBtn.addEventListener('click', function () { el.darkModeToggle.checked = !document.documentElement.classList.contains('dark'); document.documentElement.classList.toggle('dark', el.darkModeToggle.checked); safeSetStorage('p2p_dark_mode', el.darkModeToggle.checked ? '1' : '0'); updateThemeIcon(); });
+  el.darkModeToggle.addEventListener('change', function () { document.documentElement.classList.toggle('dark', el.darkModeToggle.checked); safeSetStorage('p2p_dark_mode', el.darkModeToggle.checked ? '1' : '0'); updateThemeIcon(); });
   el.voiceRoomBtn.addEventListener('click', function () {
     if (state.voiceStream) { stopTrysteroVoice(); el.voiceRoomBtn.textContent = 'Join Voice'; el.voiceRoomBtn.setAttribute('aria-pressed', 'false'); }
     else { startTrysteroVoice(null, 'room'); el.voiceRoomBtn.textContent = 'Leave Voice'; el.voiceRoomBtn.setAttribute('aria-pressed', 'true'); }
@@ -3362,3 +3378,4 @@
 </script>
 </body>
 </html>
+
