@@ -1225,6 +1225,11 @@
         </button>
         <button id="settingsBtn" type="button" class="icon-btn" title="Toggle dark mode" aria-expanded="false">☾</button>
         <button id="voiceRoomBtn" type="button" class="demo-btn" aria-pressed="false">Join Voice</button>
+        <div id="voiceControls" class="hidden">
+          <button id="voiceEndBtn" type="button" class="call-btn">Leave Voice</button>
+          <button id="voiceMuteBtn" type="button" class="call-btn">Mute Mic</button>
+          <button id="voiceIncomingBtn" type="button" class="call-btn">Mute Incoming</button>
+        </div>
         <div id="settingsPopover" class="settings-popover hidden"><label><input id="darkModeToggle" type="checkbox"> Dark Mode</label></div>
       </div>
     </header>
@@ -1451,6 +1456,7 @@
     callSessions: new Map(),
     voiceStream: null,
     voiceMode: null,
+    voiceSession: { mode:null, peerId:null, localStream:null, micMuted:false, incomingMuted:false, activePeers:new Set() },
     pendingManualOffer: null,
     mediaRecorder: null,
     voiceChunks: [],
@@ -1481,6 +1487,10 @@
     settingsPopover: document.getElementById('settingsPopover'),
     darkModeToggle: document.getElementById('darkModeToggle'),
     voiceRoomBtn: document.getElementById('voiceRoomBtn'),
+    voiceControls: document.getElementById('voiceControls'),
+    voiceEndBtn: document.getElementById('voiceEndBtn'),
+    voiceMuteBtn: document.getElementById('voiceMuteBtn'),
+    voiceIncomingBtn: document.getElementById('voiceIncomingBtn'),
     demoControlsPanel: document.getElementById('demoControlsPanel'),
     simulatePeerBtn: document.getElementById('simulatePeerBtn'),
     fillRoomBtn: document.getElementById('fillRoomBtn'),
@@ -1751,11 +1761,12 @@
       html += '      <p class="peer-name truncate">' + escapeHtml(peer.name) + '</p>';
       html += '      <p class="peer-sub">';
       html += '        <span class="peer-kind-badge ' + escapeHtml(peer.type) + '">' + kindLabel + '</span>';
-      html += '        <span class="mono">' + escapeHtml(peer.id.slice(0, 8)) + '</span>';
+      var voiceTag = peer.voiceState === 'direct' ? 'In Call' : (peer.voiceState === 'room' ? 'In Voice' : 'Not in Voice');
+      html += '        <span class="mono">' + escapeHtml(peer.id.slice(0, 8)) + '</span><span class="peer-kind-badge">' + voiceTag + '</span>';
       html += '      </p>';
       html += '    </div>';
       html += '  </div>';
-      html += '  <div><button type="button" class="dm-btn" data-dm-peer="' + escapeHtml(peer.id) + '">DM</button> <button type="button" class="call-btn" data-call-peer="' + escapeHtml(peer.id) + '">Call</button></div>';
+      html += '  <div><button type="button" class="dm-btn" data-dm-peer="' + escapeHtml(peer.id) + '">DM</button> <button type="button" class="call-btn ' + (state.voiceSession.mode ? 'hidden' : '') + '" data-call-peer="' + escapeHtml(peer.id) + '">Call</button></div>';
       html += '</div>';
     });
 
@@ -1996,6 +2007,7 @@
     var audio = document.getElementById('call-audio-' + peerId);
     if (!audio) { audio = document.createElement('audio'); audio.id = 'call-audio-' + peerId; audio.autoplay = true; audio.playsInline = true; audio.hidden = true; document.body.appendChild(audio); }
     audio.srcObject = stream;
+    audio.muted = state.voiceSession.incomingMuted;
     audio.play().catch(function () {});
   }
 
@@ -2012,6 +2024,13 @@
     navigator.mediaDevices.getUserMedia({ audio:true, video:false }).then(function (stream) {
       state.voiceStream = stream;
       state.voiceMode = mode || 'room';
+      state.voiceSession.mode = state.voiceMode;
+      state.voiceSession.peerId = targetPeerId || null;
+      state.voiceSession.localStream = stream;
+      if (targetPeerId) state.voiceSession.activePeers.add(targetPeerId);
+      if (targetPeerId && state.peers.has(targetPeerId)) state.peers.get(targetPeerId).voiceState = 'direct';
+      safeSendChat({ messageId:createMessageId(), type:'call-control', action:'voice-join', callType:state.voiceMode, from:state.myId, targetPeerId:targetPeerId || null, timestamp:Date.now() });
+      updateVoiceUI();
       var options = { metadata:{ type:'voice-call', callType:state.voiceMode } };
       if (targetPeerId) options.target = targetPeerId;
       return state.trysteroRoom.addStream(stream, options);
@@ -2023,11 +2042,41 @@
     if (!state.voiceStream) return;
     safeSendChat({ messageId:createMessageId(), type:'call-control', callType:state.voiceMode || 'room', action:'voice-leave', from:state.myId, name:state.myName, timestamp:Date.now() });
     if (state.trysteroRoom && typeof state.trysteroRoom.removeStream === 'function') {
-      try { state.trysteroRoom.removeStream(state.voiceStream); } catch (err) { console.warn('[P2PMesh] removeStream failed:', err); }
+      try {
+        if (state.voiceSession.activePeers.size) state.voiceSession.activePeers.forEach(function (peerId) { state.trysteroRoom.removeStream(state.voiceStream, { target: peerId }); });
+        else state.trysteroRoom.removeStream(state.voiceStream);
+      } catch (err) { console.warn('[P2PMesh] removeStream failed:', err); }
     }
     state.voiceStream.getTracks().forEach(function (track) { track.stop(); });
     state.voiceStream = null;
     state.voiceMode = null;
+    state.voiceSession.mode = null; state.voiceSession.peerId = null; state.voiceSession.localStream = null; state.voiceSession.activePeers.clear();
+    state.peers.forEach(function (peer) { if (peer.voiceState === 'direct' || peer.voiceState === 'room') peer.voiceState = 'none'; });
+    updateVoiceUI();
+  }
+
+  function updateVoiceUI() {
+    var active = Boolean(state.voiceSession.mode);
+    el.voiceControls.classList.toggle('hidden', !active);
+    el.voiceRoomBtn.classList.toggle('hidden', active);
+    el.voiceEndBtn.textContent = state.voiceSession.mode === 'direct' ? 'End Call' : 'Leave Voice';
+    el.voiceMuteBtn.textContent = state.voiceSession.micMuted ? 'Unmute Mic' : 'Mute Mic';
+    el.voiceIncomingBtn.textContent = state.voiceSession.incomingMuted ? 'Unmute Incoming' : 'Mute Incoming';
+    renderPeersList();
+  }
+
+  function toggleMicMute() {
+    if (!state.voiceSession.localStream) return;
+    state.voiceSession.micMuted = !state.voiceSession.micMuted;
+    state.voiceSession.localStream.getAudioTracks().forEach(function (track) { track.enabled = !state.voiceSession.micMuted; });
+    safeSendChat({ messageId:createMessageId(), type:'call-control', action:'voice-mute', muted:state.voiceSession.micMuted, from:state.myId, timestamp:Date.now() });
+    updateVoiceUI();
+  }
+
+  function toggleIncomingMute() {
+    state.voiceSession.incomingMuted = !state.voiceSession.incomingMuted;
+    state.remoteVoiceAudio.forEach(function (audio) { audio.muted = state.voiceSession.incomingMuted; });
+    updateVoiceUI();
   }
 
   function stopRemoteAudio(peerId) {
@@ -2040,11 +2089,20 @@
     if (payload.action === 'call-offer') {
       if (!confirm((payload.name || 'A peer') + ' is calling. Accept voice call?')) { sendCallControl(id, 'call-reject'); return; }
       startTrysteroVoice(id, 'direct');
+      if (state.peers.has(id)) state.peers.get(id).voiceState = 'direct';
+      renderPeersList();
     } else if (payload.action === 'call-hangup' || payload.action === 'call-reject') {
       stopTrysteroVoice();
       showToast(payload.action === 'call-reject' ? 'Call declined.' : 'Call ended.', 'info');
     } else if (payload.action === 'voice-leave') {
       stopRemoteAudio(id);
+      state.voiceSession.activePeers.delete(id);
+      if (state.peers.has(id)) state.peers.get(id).voiceState = 'none';
+      renderPeersList();
+    } else if (payload.action === 'voice-join') {
+      if (state.peers.has(id)) state.peers.get(id).voiceState = payload.callType === 'direct' ? 'direct' : 'room';
+      state.voiceSession.activePeers.add(id);
+      renderPeersList();
     }
   }
 
@@ -3208,6 +3266,12 @@
     if (state.voiceStream) { stopTrysteroVoice(); el.voiceRoomBtn.textContent = 'Join Voice'; el.voiceRoomBtn.setAttribute('aria-pressed', 'false'); }
     else { startTrysteroVoice(null, 'room'); el.voiceRoomBtn.textContent = 'Leave Voice'; el.voiceRoomBtn.setAttribute('aria-pressed', 'true'); }
   });
+  el.voiceEndBtn.addEventListener('click', function () {
+    if (state.voiceSession.peerId) sendCallControl(state.voiceSession.peerId, 'call-hangup');
+    stopTrysteroVoice();
+  });
+  el.voiceMuteBtn.addEventListener('click', toggleMicMute);
+  el.voiceIncomingBtn.addEventListener('click', toggleIncomingMute);
 
   el.retryConnectBtn.addEventListener('click', function () {
     if (state.demoEnabled) {
