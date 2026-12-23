@@ -1187,7 +1187,7 @@
         </button>
         <div class="brand-badge">P2P</div>
         <div class="brand-meta">
-          <h1 class="brand-title truncate">Mesh Chat</h1>
+          <h1 class="brand-title truncate">P2P Mesh Chat</h1>
           <p class="brand-subtitle truncate">
             You: <strong id="myNameDisplay"></strong>
             <span class="room-inline"> • Room: <span id="currentRoomDisplay" class="mono"></span></span>
@@ -1268,24 +1268,6 @@
               <button id="saveNameBtn" type="submit" class="btn-secondary-sm">Save</button>
             </div>
           </form>
-        </div>
-
-        <!-- Demo Mode Controls -->
-        <div id="demoControlsPanel" class="demo-panel hidden">
-          <div class="demo-panel-top">
-            <span class="demo-panel-title">Demo Simulation Active</span>
-            <span class="demo-panel-note">Works Offline</span>
-          </div>
-          <button id="simulatePeerBtn" type="button" class="sim-add-btn">
-            <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z"></path>
-            </svg>
-            <span>+ Simulate Peer</span>
-          </button>
-          <div class="demo-panel-actions">
-            <button id="fillRoomBtn" type="button" class="sim-sub-btn">Fill to 30</button>
-            <button id="clearDemoBtn" type="button" class="sim-sub-btn danger">Clear Sim</button>
-          </div>
         </div>
 
         <div class="telemetry-strip">
@@ -1829,7 +1811,7 @@
         if (m.kind === 'image') {
           html += '<div class="media-block">';
           html += '  <img src="' + safeUrl + '" alt="' + safeName + '" class="media-img">';
-          html += '  <p class="media-caption">Compressed photo • ' + safeSize + '</p>';
+          html += '  <p class="media-caption">' + (m.mimeType === 'image/gif' ? 'Animated GIF' : 'Compressed photo') + ' • ' + safeSize + '</p>';
           html += '</div>';
         } else if (m.kind === 'audio') {
           html += '<div class="media-block">';
@@ -2029,7 +2011,8 @@
       state.voiceSession.localStream = stream;
       if (targetPeerId) state.voiceSession.activePeers.add(targetPeerId);
       if (targetPeerId && state.peers.has(targetPeerId)) state.peers.get(targetPeerId).voiceState = 'direct';
-      safeSendChat({ messageId:createMessageId(), type:'call-control', action:'voice-join', callType:state.voiceMode, from:state.myId, targetPeerId:targetPeerId || null, timestamp:Date.now() });
+      if (state.voiceMode === 'direct' && targetPeerId) sendCallControl(targetPeerId, 'voice-join', { callType:'direct', targetPeerId:targetPeerId });
+      else safeSendChat({ messageId:createMessageId(), type:'call-control', action:'voice-join', callType:'room', from:state.myId, timestamp:Date.now() });
       updateVoiceUI();
       var options = { metadata:{ type:'voice-call', callType:state.voiceMode } };
       if (targetPeerId) options.target = targetPeerId;
@@ -2040,7 +2023,7 @@
 
   function stopTrysteroVoice() {
     if (!state.voiceStream) return;
-    safeSendChat({ messageId:createMessageId(), type:'call-control', callType:state.voiceMode || 'room', action:'voice-leave', from:state.myId, name:state.myName, timestamp:Date.now() });
+    safeSendChat({ messageId:createMessageId(), type:'call-control', callType:state.voiceMode || 'room', action:'voice-leave', from:state.myId, name:state.myName, targetPeerId:state.voiceSession.peerId || null, timestamp:Date.now() });
     if (state.trysteroRoom && typeof state.trysteroRoom.removeStream === 'function') {
       try {
         if (state.voiceSession.activePeers.size) state.voiceSession.activePeers.forEach(function (peerId) { state.trysteroRoom.removeStream(state.voiceStream, { target: peerId }); });
@@ -2095,11 +2078,16 @@
       stopTrysteroVoice();
       showToast(payload.action === 'call-reject' ? 'Call declined.' : 'Call ended.', 'info');
     } else if (payload.action === 'voice-leave') {
+      if (payload.targetPeerId && payload.targetPeerId !== state.myId) return;
+      if (state.voiceStream && state.trysteroRoom && typeof state.trysteroRoom.removeStream === 'function') {
+        try { state.trysteroRoom.removeStream(state.voiceStream, { target:id }); } catch (err) { console.warn('[P2PMesh] targeted voice removal failed:', err); }
+      }
       stopRemoteAudio(id);
       state.voiceSession.activePeers.delete(id);
       if (state.peers.has(id)) state.peers.get(id).voiceState = 'none';
       renderPeersList();
     } else if (payload.action === 'voice-join') {
+      if (payload.callType === 'direct' && payload.targetPeerId && payload.targetPeerId !== state.myId) return;
       if (state.peers.has(id)) state.peers.get(id).voiceState = payload.callType === 'direct' ? 'direct' : 'room';
       state.voiceSession.activePeers.add(id);
       renderPeersList();
@@ -3425,11 +3413,29 @@
         if (clipboard.items[ci].kind === 'file' && clipboard.items[ci].type.indexOf('image/') === 0) { image = clipboard.items[ci].getAsFile(); break; }
       }
     }
-    if (!image) return;
-    event.preventDefault();
-    compressImageFile(image).then(function (mediaObj) {
-      dispatchPayload(el.recipientSelect.value, { text:'', media:mediaObj });
-    }).catch(function (err) { showToast(err.message || 'Could not process pasted image', 'error'); });
+    function sendPasted(file) {
+      if (!file) { showToast('The GIF picker did not provide accessible image data.', 'error'); return; }
+      event.preventDefault();
+      compressImageFile(file).then(function (mediaObj) {
+        dispatchPayload(el.recipientSelect.value, { text:'', media:mediaObj });
+      }).catch(function (err) { showToast(err.message || 'Could not process pasted image', 'error'); });
+    }
+    if (image) { sendPasted(image); return; }
+    var plain = clipboard.getData('text/plain') || '';
+    var html = clipboard.getData('text/html') || '';
+    var urlMatch = (plain.match(/https?:\/\/[^\s<>'"]+\.gif(?:\?[^\s<>'"]*)?/i) || html.match(/https?:\/\/[^\s<>'"]+\.gif(?:\?[^\s<>'"]*)?/i));
+    if (urlMatch) {
+      event.preventDefault();
+      fetch(urlMatch[0], { mode:'cors' }).then(function (response) {
+        if (!response.ok) throw new Error('GIF URL could not be retrieved');
+        return response.blob();
+      }).then(function (blob) {
+        if (blob.type !== 'image/gif' && !/\.gif(?:\?|$)/i.test(urlMatch[0])) throw new Error('The URL did not return a GIF image');
+        sendPasted(new File([blob], 'pasted.gif', { type:'image/gif' }));
+      }).catch(function () { showToast('The GIF URL was not accessible. Use the attachment button instead.', 'error'); });
+      return;
+    }
+    if (plain || html) showToast('The picker did not provide accessible GIF image data.', 'error');
   });
 
   updateProfileUI();
