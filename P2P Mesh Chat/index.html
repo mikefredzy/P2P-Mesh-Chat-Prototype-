@@ -1327,6 +1327,7 @@
     voiceMode: null,
     outgoingVoicePeers: new Set(),
     outgoingVoicePending: new Map(),
+    voiceMembershipGeneration: new Map(),
     pendingRemoteVoice: new Map(),
     voiceSession: { mode:null, peerId:null, localStream:null, micMuted:false, incomingMuted:false, activePeers:new Set() },
     pendingCalls: new Set(),
@@ -1875,9 +1876,11 @@
     if (state.outgoingVoicePeers.has(peerId)) return Promise.resolve(true);
     if (state.outgoingVoicePending.has(peerId)) return state.outgoingVoicePending.get(peerId);
     var streamAtStart = state.voiceStream;
+    var generation = (state.voiceMembershipGeneration.get(peerId) || 0) + 1;
+    state.voiceMembershipGeneration.set(peerId, generation);
     var pending = state.trysteroRoom.addStream(streamAtStart, { target:peerId, metadata:{type:'voice-call', callType:'room'} }).then(function () {
       if (state.outgoingVoicePending.get(peerId) === pending) state.outgoingVoicePending.delete(peerId);
-      if (!state.voiceSession.activePeers.has(peerId) || state.voiceMode !== 'room' || state.voiceStream !== streamAtStart) {
+      if (state.voiceMembershipGeneration.get(peerId) !== generation || !state.voiceSession.activePeers.has(peerId) || state.voiceMode !== 'room' || state.voiceStream !== streamAtStart) {
         try { state.trysteroRoom.removeStream(streamAtStart, {target:peerId}); } catch (err) { console.warn('[P2PMesh] late targeted removal failed:', err); }
         return false;
       }
@@ -1891,6 +1894,7 @@
   function removeTargetedVoicePeer(rawPeerId) {
     var peerId = resolveCanonicalPeerId(rawPeerId); if (!peerId) return;
     state.voiceSession.activePeers.delete(peerId);
+    state.voiceMembershipGeneration.set(peerId, (state.voiceMembershipGeneration.get(peerId) || 0) + 1);
     if (state.outgoingVoicePeers.has(peerId) && state.voiceStream && state.trysteroRoom && typeof state.trysteroRoom.removeStream === 'function') { try { state.trysteroRoom.removeStream(state.voiceStream, {target:peerId}); } catch (err) { console.warn('[P2PMesh] targeted voice removal failed:', err); } }
     state.outgoingVoicePeers.delete(peerId); state.outgoingVoicePending.delete(peerId); stopRemoteAudio(peerId);
     if (state.peers.has(peerId)) state.peers.get(peerId).voiceState = 'none';
@@ -1923,16 +1927,16 @@
   }
 
   function stopTrysteroVoice() {
-    if (!state.voiceStream && !state.voiceSession.mode) { state.remoteVoiceAudio.forEach(function (audio) { audio.pause(); audio.srcObject = null; }); state.remoteVoiceAudio.clear(); updateVoiceUI(); return; }
-    safeSendChat({ messageId:createMessageId(), type:'call-control', callType:state.voiceMode || 'room', action:'voice-leave', from:state.myId, name:state.myName, targetPeerId:state.voiceSession.peerId || null, timestamp:Date.now() });
+    if (!state.voiceStream && !state.voiceSession.mode) { clearPendingVoiceAudio(); updateVoiceUI(); return; }
+    if (state.voiceMode === 'direct' && state.voiceSession.peerId) sendCallControl(state.voiceSession.peerId, 'voice-leave', {callType:'direct', targetPeerId:state.voiceSession.peerId});
+    else safeSendChat({ messageId:createMessageId(), type:'call-control', callType:'room', action:'voice-leave', from:state.myId, name:state.myName, timestamp:Date.now() });
     if (state.trysteroRoom && typeof state.trysteroRoom.removeStream === 'function') {
       try {
         state.outgoingVoicePeers.forEach(function (peerId) { state.trysteroRoom.removeStream(state.voiceStream, { target: peerId }); });
       } catch (err) { console.warn('[P2PMesh] removeStream failed:', err); }
     }
     if (state.voiceStream) state.voiceStream.getTracks().forEach(function (track) { track.stop(); });
-    state.remoteVoiceAudio.forEach(function (audio) { audio.pause(); audio.srcObject = null; });
-    state.remoteVoiceAudio.clear();
+    clearPendingVoiceAudio();
     state.pendingRemoteVoice.forEach(function (stream) { stream.getTracks().forEach(function (track) { track.stop(); }); });
     state.pendingRemoteVoice.clear();
     state.voiceStream = null;
@@ -1976,6 +1980,13 @@
     if (audio) { audio.pause(); audio.srcObject = null; state.remoteVoiceAudio.delete(peerId); }
   }
 
+  function clearPendingVoiceAudio() {
+    state.remoteVoiceAudio.forEach(function (audio) { audio.pause(); audio.srcObject = null; });
+    state.remoteVoiceAudio.clear();
+    state.pendingRemoteVoice.forEach(function (stream) { stream.getTracks().forEach(function (track) { track.stop(); }); });
+    state.pendingRemoteVoice.clear();
+  }
+
   function handleCallControl(payload, senderId) {
     var id = resolveCanonicalPeerId(senderId); if (!id) return;
     if (payload.action === 'call-offer') {
@@ -1990,13 +2001,16 @@
     } else if (payload.action === 'call-accept') {
       if (!state.pendingCalls.has(id) || (payload.targetPeerId && payload.targetPeerId !== state.myId)) return;
       state.pendingCalls.delete(id);
-      startTrysteroVoice(id, 'direct');
-      if (state.peers.has(id)) state.peers.get(id).voiceState = 'direct';
-      renderPeersList();
+      startTrysteroVoice(id, 'direct').then(function (started) {
+        if (started) { if (state.peers.has(id)) state.peers.get(id).voiceState = 'direct'; renderPeersList(); }
+        else { sendCallControl(id, 'call-hangup', {targetPeerId:id}); if (state.peers.has(id)) state.peers.get(id).voiceState = 'none'; renderPeersList(); showToast('Could not establish the call.', 'error'); }
+      });
     } else if (payload.action === 'call-hangup' || payload.action === 'call-reject') {
       if (state.voiceSession.mode === 'direct' && state.voiceSession.peerId !== id && !state.pendingCalls.has(id)) return;
       state.pendingCalls.delete(id);
       stopTrysteroVoice();
+      if (state.peers.has(id)) state.peers.get(id).voiceState = 'none';
+      renderPeersList();
       showToast(payload.action === 'call-reject' ? 'Call declined.' : 'Call ended.', 'info');
     } else if (payload.action === 'call-cancel') {
       state.pendingCalls.delete(id);
@@ -2011,7 +2025,7 @@
     } else if (payload.action === 'voice-join') {
       if (payload.callType === 'direct' && payload.targetPeerId && payload.targetPeerId !== state.myId) return;
       if (state.peers.has(id)) state.peers.get(id).voiceState = payload.callType === 'direct' ? 'direct' : 'room';
-      state.voiceSession.activePeers.add(id);
+      if (payload.callType === 'room') state.voiceSession.activePeers.add(id);
       var pendingStream = state.pendingRemoteVoice.get(id);
       if (pendingStream) { state.pendingRemoteVoice.delete(id); callAudioElement(id, pendingStream); state.remoteVoiceAudio.set(id, document.getElementById('call-audio-' + id)); }
       if (state.voiceMode === 'room' && state.voiceStream && (state.voiceSession.mode === 'room' || state.voiceStarting) && state.trysteroRoom) addTargetedVoicePeer(id).then(function () { safeSendChat({messageId:createMessageId(), type:'call-control', action:'voice-peer-confirm', callType:'room', from:state.myId, timestamp:Date.now()}, id); }).catch(function (err) { console.warn('[P2PMesh] Could not add room voice recipient:', err); });
@@ -2704,6 +2718,7 @@
           if (!peerId) return;
           var canonicalId = resolveCanonicalPeerId(peerId);
           state.voiceSession.activePeers.delete(canonicalId);
+          state.voiceMembershipGeneration.set(canonicalId, (state.voiceMembershipGeneration.get(canonicalId) || 0) + 1);
           state.outgoingVoicePeers.delete(canonicalId);
           if (state.voiceStream && state.trysteroRoom && typeof state.trysteroRoom.removeStream === 'function') {
             try { state.trysteroRoom.removeStream(state.voiceStream, { target:canonicalId }); } catch (_) {}
@@ -2725,6 +2740,8 @@
             var peerId = resolveCanonicalPeerId(rawPeerId);
             var remotePeer = state.peers.get(peerId);
             if (!remotePeer || (remotePeer.voiceState !== 'room' && !(state.voiceSession.mode === 'direct' && state.voiceSession.peerId === peerId))) {
+              var previousPending = state.pendingRemoteVoice.get(peerId);
+              if (previousPending && previousPending !== stream) previousPending.getTracks().forEach(function (track) { track.stop(); });
               state.pendingRemoteVoice.set(peerId, stream);
               window.setTimeout(function () { if (state.pendingRemoteVoice.get(peerId) === stream) { state.pendingRemoteVoice.delete(peerId); stream.getTracks().forEach(function (track) { track.stop(); }); } }, 5000);
               return;
