@@ -140,7 +140,9 @@
     .dark .top-header,.dark .filter-bar,.dark .peers-sidebar,.dark .sidebar-header,.dark .profile-forms,.dark .telemetry-strip,.dark .chat-main,.dark .composer,.dark .modal,.dark .settings-popover { background:#111; color:#eee; border-color:#444; }
     .dark button,.dark input,.dark select,.dark textarea { background:#222; color:#eee; border-color:#555; }
     .dark .peer-card.remote:hover,.dark .peer-card.self,.dark .filter-tabs,.dark .filter-tab.active,.dark .system-pill,.dark .file-card { background:#2b2b2b; color:#eee; border-color:#555; }
-    .dark .msg-bubble,.dark .msg-row.mine .msg-bubble { background:#333; color:#fff; border-color:#666; }
+    .dark .msg-bubble,
+    .dark .msg-row.mine .msg-bubble,
+    .dark .msg-bubble.dm.other { background:#333; color:#fff; border-color:#666; }
     .dark .voice-room-btn,.dark .call-btn,.dark .btn-primary-sm { background:#eee; color:#111; }
 
     /* =========================================================================
@@ -1993,13 +1995,13 @@
     setButtonImage(el.voiceEndBtn, 'Leave Voice', state.voiceSession.mode === 'direct' ? 'End Call' : 'Leave Voice', true);
     setButtonImage(el.voiceMuteBtn, state.voiceSession.micMuted ? 'Mic-off' : 'Mic-on', state.voiceSession.micMuted ? 'Unmute microphone' : 'Mute microphone', true);
     setButtonImage(el.voiceIncomingBtn, state.voiceSession.incomingMuted ? 'Mute' : 'Unmute', state.voiceSession.incomingMuted ? 'Unmute incoming audio' : 'Mute incoming audio', true);
-    setButtonImage(el.voiceSpeakerBtn, state.voiceSession.speakerMode ? 'Speaker' : 'Up-ear', state.voiceSession.speakerMode ? 'Disable speaker mode' : 'Enable speaker mode', true);
+    setButtonImage(el.voiceSpeakerBtn, 'Speaker', 'Speaker mode (Feature unavailable: WIP)', true);
     el.voiceSpeakerBtn.classList.toggle('hidden', !isPhoneOrTablet() || !active);
     el.voiceRoomBtn.setAttribute('aria-pressed', 'false');
     renderPeersList();
   }
 
-  function toggleSpeakerMode() { if (!state.voiceSession.mode) return; var C=window.AudioContext||window.webkitAudioContext; if (!C) { showToast('Feature unavailable: WIP','info'); return; } if (state.voiceSession.speakerMode) { showToast('Feature unavailable: WIP','info'); return; } if (!state.voiceAudioContext) state.voiceAudioContext=new C(); state.voiceSession.speakerMode=true; state.remoteVoiceAudio.forEach(function(a,id){applySpeakerGain(id,a);}); updateVoiceUI(); }
+  function toggleSpeakerMode() { if (!state.voiceSession.mode) return; showToast('Feature unavailable: WIP', 'info'); }
 
   function toggleMicMute() {
     if (!state.voiceSession.localStream) return;
@@ -2030,12 +2032,12 @@
   function handleCallControl(payload, senderId) {
     var id = resolveCanonicalPeerId(senderId); if (!id) return;
     if (payload.action === 'call-offer') {
-      if (payload.targetPeerId && payload.targetPeerId !== state.myId) return;
+      if (payload.to && payload.to !== state.myId) return;
       state.incomingCalls.set(id, payload.name || (state.peers.has(id) ? state.peers.get(id).name : 'Unknown peer'));
       renderPeersList();
       showToast('Peer ' + state.incomingCalls.get(id) + ' is calling you.', 'info');
     } else if (payload.action === 'call-accept') {
-      if (!state.pendingCalls.has(id) || (payload.targetPeerId && payload.targetPeerId !== state.myId)) return;
+      if (!state.pendingCalls.has(id) || (payload.to && payload.to !== state.myId)) return;
       state.pendingCalls.delete(id);
       startTrysteroVoice(id, 'direct').then(function (started) {
         if (started) { if (state.peers.has(id)) state.peers.get(id).voiceState = 'direct'; renderPeersList(); }
@@ -2052,14 +2054,14 @@
       state.pendingCalls.delete(id);
       showToast('Call invitation cancelled.', 'info');
     } else if (payload.action === 'voice-leave') {
-      if (payload.targetPeerId && payload.targetPeerId !== state.myId) return;
+      if (payload.to && payload.to !== state.myId) return;
       if (state.voiceStream && state.trysteroRoom && typeof state.trysteroRoom.removeStream === 'function') {
         try { state.trysteroRoom.removeStream(state.voiceStream, { target:id }); } catch (err) { console.warn('[P2PMesh] targeted voice removal failed:', err); }
       }
       removeTargetedVoicePeer(id);
       renderPeersList();
     } else if (payload.action === 'voice-join') {
-      if (payload.callType === 'direct' && payload.targetPeerId && payload.targetPeerId !== state.myId) return;
+      if (payload.callType === 'direct' && payload.to && payload.to !== state.myId) return;
       if (state.peers.has(id)) state.peers.get(id).voiceState = payload.callType === 'direct' ? 'direct' : 'room';
       if (payload.callType === 'room') state.voiceSession.activePeers.add(id);
       var pendingStream = state.pendingRemoteVoice.get(id);
