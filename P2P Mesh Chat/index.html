@@ -1212,21 +1212,14 @@
             </div>
 
             <div class="media-toolbar">
-              <input id="imageFileInput" type="file" accept="image/*" class="hidden">
-              <button id="pickImageBtn" type="button" class="media-btn" title="Compress & send image (target <= 380 KB)">
-                <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
-                </svg>
-                <span>Photo</span>
-              </button>
-
+              
               <button id="voiceRecordBtn" type="button" class="media-btn" title="Record voice note until stopped">
                 <span id="voiceDot" class="voice-dot"></span>
                 <span id="voiceBtnLabel">Voice</span>
               </button>
 
-              <input id="mediaFileInput" type="file" accept="video/*,.gif,image/gif,.pdf,.txt,.zip,.json,.mp3,.ogg,.wav" class="hidden">
-              <button id="pickFileBtn" type="button" class="media-btn" title="Send video or file">
+              <input id="mediaFileInput" type="file" class="hidden">
+              <button id="pickFileBtn" type="button" class="media-btn" title="Send any file, image, or video">
                 <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13"></path>
                 </svg>
@@ -1395,8 +1388,6 @@
     chatMessages: document.getElementById('chatMessages'),
     recipientSelect: document.getElementById('recipientSelect'),
     routingHint: document.getElementById('routingHint'),
-    imageFileInput: document.getElementById('imageFileInput'),
-    pickImageBtn: document.getElementById('pickImageBtn'),
     voiceRecordBtn: document.getElementById('voiceRecordBtn'),
     voiceDot: document.getElementById('voiceDot'),
     voiceBtnLabel: document.getElementById('voiceBtnLabel'),
@@ -3277,24 +3268,6 @@
     renderMessages();
   });
 
-  el.pickImageBtn.addEventListener('click', function () {
-    el.imageFileInput.click();
-  });
-
-  el.imageFileInput.addEventListener('change', function () {
-    var file = el.imageFileInput.files && el.imageFileInput.files[0];
-    el.imageFileInput.value = '';
-    if (!file) return;
-    compressImageFile(file).then(
-      function (mediaObj) {
-        dispatchPayload(el.recipientSelect.value, { text: '', media: mediaObj });
-      },
-      function (err) {
-        showToast(err && err.message ? err.message : 'Could not compress image', 'error');
-      }
-    );
-  });
-
   el.voiceRecordBtn.addEventListener('click', function () {
     toggleVoiceRecording();
   });
@@ -3307,7 +3280,9 @@
     var file = el.mediaFileInput.files && el.mediaFileInput.files[0];
     el.mediaFileInput.value = '';
     if (!file) return;
-    readSmallFileAsDataUrl(file).then(
+    var isImage = (file.type && file.type.indexOf('image/') === 0) || /\.gif$/i.test(file.name || '');
+    var processFile = isImage ? compressImageFile(file) : readSmallFileAsDataUrl(file);
+    processFile.then(
       function (mediaObj) {
         dispatchPayload(el.recipientSelect.value, { text: '', media: mediaObj });
       },
