@@ -356,6 +356,9 @@
       box-shadow: 0 0 0 3px var(--accent-indigo-border);
     }
     .filter-voice-controls,.voice-controls,.peer-actions,.incoming-call-actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+    .voice-controls { padding:5px 0; border-top:3px solid transparent; border-bottom:3px solid transparent; }
+    .voice-controls.voice-mode-direct { border-color:#EAB308; }
+    .voice-controls.voice-mode-room { border-color:#3B82F6; }
     .filter-voice-controls { justify-content:center; flex:1 1 auto; min-width:0; }
     .voice-image-btn,.incoming-call-image-btn { padding:0!important; border:0!important; background:transparent!important; box-shadow:none!important; display:inline-flex; align-items:center; justify-content:center; line-height:0; }
     .voice-image-btn img,.incoming-call-image-btn img { display:block; object-fit:contain; pointer-events:none; }
@@ -1953,7 +1956,19 @@
       var options = { metadata:{ type:'voice-call', callType:state.voiceMode } };
       if (targetPeerId) options.target = targetPeerId;
       if (state.voiceMode === 'room') return Promise.all(Array.from(state.voiceSession.activePeers).map(function (peerId) { return addTargetedVoicePeer(peerId); })).then(function () { state.voiceSession.mode = 'room'; safeSendChat({messageId:createMessageId(), type:'call-control', action:'voice-join', callType:'room', from:state.myId, timestamp:Date.now()}); return true; });
-      return state.trysteroRoom.addStream(stream, options).then(function () { state.outgoingVoicePeers.add(targetPeerId); state.voiceSession.mode = 'direct'; state.voiceSession.activePeers.add(targetPeerId); sendCallControl(targetPeerId, 'voice-join', {callType:'direct', targetPeerId:targetPeerId}); return true; });
+      return state.trysteroRoom.addStream(stream, options).then(function () {
+        state.outgoingVoicePeers.add(targetPeerId);
+        state.voiceSession.mode = 'direct';
+        state.voiceSession.activePeers.add(targetPeerId);
+        var pendingStream = state.pendingRemoteVoice.get(targetPeerId);
+        if (pendingStream) {
+          state.pendingRemoteVoice.delete(targetPeerId);
+          callAudioElement(targetPeerId, pendingStream);
+          state.remoteVoiceAudio.set(targetPeerId, document.getElementById('call-audio-' + targetPeerId));
+        }
+        sendCallControl(targetPeerId, 'voice-join', {callType:'direct', targetPeerId:targetPeerId});
+        return true;
+      });
     }).then(function () {
       state.voiceStarting = false;
       updateVoiceUI();
@@ -1989,6 +2004,8 @@
 
   function updateVoiceUI() {
     var active = Boolean(state.voiceSession.mode);
+    el.voiceControls.classList.toggle('voice-mode-direct', state.voiceSession.mode === 'direct');
+    el.voiceControls.classList.toggle('voice-mode-room', state.voiceSession.mode === 'room');
     el.voiceControls.classList.toggle('hidden', !active);
     el.voiceRoomBtn.classList.toggle('hidden', active);
     setButtonImage(el.voiceRoomBtn, 'Join Voice', 'Join Voice', true);
