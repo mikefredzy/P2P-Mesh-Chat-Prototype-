@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="icon" href="./Site%20icon.ico" type="image/x-icon">
   <title>P2P Mesh Chat</title>
   <!-- Pure self-contained responsive CSS with system font stack (zero external CSS or module import freezes) -->
   <style>
@@ -352,6 +353,13 @@
       background: var(--accent-indigo-active);
       box-shadow: 0 0 0 3px var(--accent-indigo-border);
     }
+    .filter-voice-controls,.voice-controls,.peer-actions,.incoming-call-actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+    .filter-voice-controls { justify-content:center; flex:1 1 auto; min-width:0; }
+    .voice-image-btn,.incoming-call-image-btn { padding:0!important; border:0!important; background:transparent!important; box-shadow:none!important; display:inline-flex; align-items:center; justify-content:center; line-height:0; }
+    .voice-image-btn img,.incoming-call-image-btn img { display:block; object-fit:contain; pointer-events:none; }
+    .voice-wide-image-btn img { height:34px; width:auto; max-width:140px; }
+    .voice-icon-image-btn img { width:34px; height:34px; }
+    .peer-call-image-btn img,.incoming-call-image-btn img { height:25px; width:auto; max-width:85px; }
 
     /* =========================================================================
        3. Main Workspace, Sidebar Drawer & Chat Area
@@ -1114,12 +1122,6 @@
         </div>
 
         <button id="settingsBtn" type="button" class="icon-btn" title="Toggle dark mode" aria-expanded="false">☾</button>
-        <button id="voiceRoomBtn" type="button" class="voice-room-btn" aria-pressed="false">Join Voice</button>
-        <div id="voiceControls" class="hidden">
-          <button id="voiceEndBtn" type="button" class="call-btn">Leave Voice</button>
-          <button id="voiceMuteBtn" type="button" class="call-btn">Mute Mic</button>
-          <button id="voiceIncomingBtn" type="button" class="call-btn">Mute Incoming</button>
-        </div>
         <div id="settingsPopover" class="settings-popover hidden"><label><input id="darkModeToggle" type="checkbox"> Dark Mode</label></div>
       </div>
     </header>
@@ -1175,6 +1177,16 @@
             <button type="button" data-filter="all" class="filter-tab active">All</button>
             <button type="button" data-filter="public" class="filter-tab">Public</button>
             <button type="button" data-filter="dm" class="filter-tab">Direct (DM)</button>
+          </div>
+
+          <div class="filter-voice-controls">
+            <button id="voiceRoomBtn" type="button" class="voice-room-btn voice-image-btn voice-wide-image-btn" aria-pressed="false" aria-label="Join Voice" title="Join Voice"></button>
+            <div id="voiceControls" class="voice-controls hidden">
+              <button id="voiceEndBtn" type="button" class="call-btn voice-image-btn voice-wide-image-btn" aria-label="Leave Voice" title="Leave Voice"></button>
+              <button id="voiceMuteBtn" type="button" class="call-btn voice-image-btn voice-icon-image-btn" aria-label="Mute microphone" title="Mute microphone"></button>
+              <button id="voiceIncomingBtn" type="button" class="call-btn voice-image-btn voice-icon-image-btn" aria-label="Mute incoming audio" title="Mute incoming audio"></button>
+              <button id="voiceSpeakerBtn" type="button" class="call-btn voice-image-btn voice-icon-image-btn hidden" aria-label="Enable speaker mode" title="Enable speaker mode"></button>
+            </div>
           </div>
 
           <button id="clearChatBtn" type="button" class="clear-log-btn">Clear Log</button>
@@ -1327,9 +1339,12 @@
     voiceMode: null,
     outgoingVoicePeers: new Set(),
     outgoingVoicePending: new Map(),
+    voiceAudioContext: null,
+    remoteVoiceAudioNodes: new Map(),
     voiceMembershipGeneration: new Map(),
     pendingRemoteVoice: new Map(),
-    voiceSession: { mode:null, peerId:null, localStream:null, micMuted:false, incomingMuted:false, activePeers:new Set() },
+    voiceSession: { mode:null, peerId:null, localStream:null, micMuted:false, incomingMuted:false, speakerMode:false, activePeers:new Set() },
+    incomingCalls: new Map(),
     pendingCalls: new Set(),
     voiceStarting: false,
     pendingManualOffer: null,
@@ -1364,6 +1379,7 @@
     voiceEndBtn: document.getElementById('voiceEndBtn'),
     voiceMuteBtn: document.getElementById('voiceMuteBtn'),
     voiceIncomingBtn: document.getElementById('voiceIncomingBtn'),
+    voiceSpeakerBtn: document.getElementById('voiceSpeakerBtn'),
     joinRoomForm: document.getElementById('joinRoomForm'),
     roomIdInput: document.getElementById('roomIdInput'),
     saveNameForm: document.getElementById('saveNameForm'),
@@ -1447,6 +1463,17 @@
       }, 300);
     }, 3200);
   }
+
+  function getAssetPath(fileName) { return './' + encodeURIComponent(fileName); }
+  function getThemeAssetPath(baseName) { return getAssetPath(baseName + ' (' + (document.documentElement.classList.contains('dark') ? 'Dark mode' : 'Light mode') + ').png'); }
+  function setButtonImage(button, baseName, label, themed) {
+    if (!button) return;
+    var image = button.querySelector('img');
+    if (!image) { button.textContent = ''; image = document.createElement('img'); image.alt = ''; image.draggable = false; button.appendChild(image); }
+    image.src = themed ? getThemeAssetPath(baseName) : getAssetPath(baseName + '.png');
+    button.setAttribute('aria-label', label); button.title = label;
+  }
+  function isPhoneOrTablet() { var ua=navigator.userAgent||''; return /Android|iPhone|iPod|Mobile|Tablet|Silk|iPad/i.test(ua) || (navigator.maxTouchPoints>1 && window.matchMedia && window.matchMedia('(pointer: coarse)').matches); }
 
   function normalizePeerIdArg(rawPeer) {
     if (typeof rawPeer === 'string') return rawPeer.trim();
@@ -1620,7 +1647,14 @@
       html += '      </p>';
       html += '    </div>';
       html += '  </div>';
-      html += '  <div><button type="button" class="dm-btn" data-dm-peer="' + escapeHtml(peer.id) + '">DM</button> <button type="button" class="call-btn ' + (state.voiceSession.mode ? 'hidden' : '') + '" data-call-peer="' + escapeHtml(peer.id) + '">Call</button></div>';
+      var safePeerId = escapeHtml(peer.id), safePeerName = escapeHtml(peer.name);
+      html += '  <div class="peer-actions"><button type="button" class="dm-btn" data-dm-peer="' + safePeerId + '">DM</button>';
+      if (state.incomingCalls.has(peer.id)) {
+        html += '<span class="incoming-call-actions"><button type="button" class="incoming-call-image-btn" data-call-peer="' + safePeerId + '" data-call-action="accept"><img src="' + getAssetPath('Accept Call.png') + '" alt=""></button><button type="button" class="incoming-call-image-btn" data-call-peer="' + safePeerId + '" data-call-action="decline"><img src="' + getAssetPath('Decline Call.png') + '" alt=""></button></span>';
+      } else {
+        html += '<button type="button" class="call-btn voice-image-btn peer-call-image-btn ' + (state.voiceSession.mode || state.voiceStarting ? 'hidden' : '') + '" data-call-peer="' + safePeerId + '" data-call-action="call"><img src="' + getThemeAssetPath('Call') + '" alt=""></button>';
+      }
+      html += '</div>';
       html += '</div>';
     });
 
@@ -1856,6 +1890,7 @@
     });
   }
 
+  function applySpeakerGain(peerId, audio) { var C=window.AudioContext||window.webkitAudioContext; if(!C)return false; try { if(!state.voiceAudioContext)state.voiceAudioContext=new C(); var n=state.remoteVoiceAudioNodes.get(peerId); if(!n||n.audio!==audio){var s=state.voiceAudioContext.createMediaElementSource(audio),g=state.voiceAudioContext.createGain();s.connect(g);g.connect(state.voiceAudioContext.destination);n={audio:audio,gain:g};state.remoteVoiceAudioNodes.set(peerId,n);} n.gain.gain.value=2; state.voiceAudioContext.resume().catch(function(){}); return true;}catch(e){return false;} }
   function callAudioElement(peerId, stream) {
     var audio = document.getElementById('call-audio-' + peerId);
     if (!audio) { audio = document.createElement('audio'); audio.id = 'call-audio-' + peerId; audio.autoplay = true; audio.playsInline = true; audio.hidden = true; document.body.appendChild(audio); }
@@ -1954,12 +1989,17 @@
     var active = Boolean(state.voiceSession.mode);
     el.voiceControls.classList.toggle('hidden', !active);
     el.voiceRoomBtn.classList.toggle('hidden', active);
-    if (!active) { el.voiceRoomBtn.textContent = 'Join Voice'; el.voiceRoomBtn.setAttribute('aria-pressed', 'false'); }
-    el.voiceEndBtn.textContent = state.voiceSession.mode === 'direct' ? 'End Call' : 'Leave Voice';
-    el.voiceMuteBtn.textContent = state.voiceSession.micMuted ? 'Unmute Mic' : 'Mute Mic';
-    el.voiceIncomingBtn.textContent = state.voiceSession.incomingMuted ? 'Unmute Incoming' : 'Mute Incoming';
+    setButtonImage(el.voiceRoomBtn, 'Join Voice', 'Join Voice', true);
+    setButtonImage(el.voiceEndBtn, 'Leave Voice', state.voiceSession.mode === 'direct' ? 'End Call' : 'Leave Voice', true);
+    setButtonImage(el.voiceMuteBtn, state.voiceSession.micMuted ? 'Mic-off' : 'Mic-on', state.voiceSession.micMuted ? 'Unmute microphone' : 'Mute microphone', true);
+    setButtonImage(el.voiceIncomingBtn, state.voiceSession.incomingMuted ? 'Mute' : 'Unmute', state.voiceSession.incomingMuted ? 'Unmute incoming audio' : 'Mute incoming audio', true);
+    setButtonImage(el.voiceSpeakerBtn, state.voiceSession.speakerMode ? 'Speaker' : 'Up-ear', state.voiceSession.speakerMode ? 'Disable speaker mode' : 'Enable speaker mode', true);
+    el.voiceSpeakerBtn.classList.toggle('hidden', !isPhoneOrTablet() || !active);
+    el.voiceRoomBtn.setAttribute('aria-pressed', 'false');
     renderPeersList();
   }
+
+  function toggleSpeakerMode() { if (!state.voiceSession.mode) return; var C=window.AudioContext||window.webkitAudioContext; if (!C) { showToast('Feature unavailable: WIP','info'); return; } if (state.voiceSession.speakerMode) { showToast('Feature unavailable: WIP','info'); return; } if (!state.voiceAudioContext) state.voiceAudioContext=new C(); state.voiceSession.speakerMode=true; state.remoteVoiceAudio.forEach(function(a,id){applySpeakerGain(id,a);}); updateVoiceUI(); }
 
   function toggleMicMute() {
     if (!state.voiceSession.localStream) return;
@@ -1991,13 +2031,9 @@
     var id = resolveCanonicalPeerId(senderId); if (!id) return;
     if (payload.action === 'call-offer') {
       if (payload.targetPeerId && payload.targetPeerId !== state.myId) return;
-      if (!confirm((payload.name || 'A peer') + ' is calling. Accept voice call?')) { sendCallControl(id, 'call-reject'); return; }
-      state.pendingCalls.delete(id);
-      startTrysteroVoice(id, 'direct').then(function (started) {
-        sendCallControl(id, started ? 'call-accept' : 'call-reject', { targetPeerId:id });
-        if (started && state.peers.has(id)) state.peers.get(id).voiceState = 'direct';
-        renderPeersList();
-      });
+      state.incomingCalls.set(id, payload.name || (state.peers.has(id) ? state.peers.get(id).name : 'Unknown peer'));
+      renderPeersList();
+      showToast('Peer ' + state.incomingCalls.get(id) + ' is calling you.', 'info');
     } else if (payload.action === 'call-accept') {
       if (!state.pendingCalls.has(id) || (payload.targetPeerId && payload.targetPeerId !== state.myId)) return;
       state.pendingCalls.delete(id);
@@ -2038,6 +2074,9 @@
       if (state.peers.has(id)) { state.peers.get(id).voiceMuted = Boolean(payload.muted); renderPeersList(); }
     }
   }
+
+  function acceptIncomingCall(peerId) { peerId=resolveCanonicalPeerId(peerId); if(!state.incomingCalls.has(peerId))return; state.incomingCalls.delete(peerId); renderPeersList(); startTrysteroVoice(peerId,'direct').then(function(ok){sendCallControl(peerId,ok?'call-accept':'call-reject',{targetPeerId:peerId}); if(ok&&state.peers.has(peerId))state.peers.get(peerId).voiceState='direct'; renderPeersList();}); }
+  function declineIncomingCall(peerId) { peerId=resolveCanonicalPeerId(peerId); if(!state.incomingCalls.has(peerId))return; state.incomingCalls.delete(peerId); sendCallControl(peerId,'call-reject',{targetPeerId:peerId}); renderPeersList(); showToast('Call declined.','info'); }
 
   function emitBridgeSignal(roomId, body) {
     var packet = Object.assign({
@@ -3129,7 +3168,7 @@
   var savedDarkMode = safeGetStorage('p2p_dark_mode') === '1';
   document.documentElement.classList.toggle('dark', savedDarkMode);
   el.darkModeToggle.checked = savedDarkMode;
-  function updateThemeIcon() { var dark = document.documentElement.classList.contains('dark'); el.settingsBtn.textContent = dark ? '☀' : '☾'; el.settingsBtn.title = dark ? 'Switch to light mode' : 'Switch to dark mode'; }
+  function updateThemeIcon() { var dark = document.documentElement.classList.contains('dark'); el.settingsBtn.textContent = dark ? '☀' : '☾'; el.settingsBtn.title = dark ? 'Switch to light mode' : 'Switch to dark mode'; updateVoiceUI(); }
   updateThemeIcon();
   el.settingsBtn.addEventListener('click', function () { el.darkModeToggle.checked = !document.documentElement.classList.contains('dark'); document.documentElement.classList.toggle('dark', el.darkModeToggle.checked); safeSetStorage('p2p_dark_mode', el.darkModeToggle.checked ? '1' : '0'); updateThemeIcon(); });
   el.darkModeToggle.addEventListener('change', function () { document.documentElement.classList.toggle('dark', el.darkModeToggle.checked); safeSetStorage('p2p_dark_mode', el.darkModeToggle.checked ? '1' : '0'); updateThemeIcon(); });
@@ -3144,6 +3183,7 @@
   });
   el.voiceMuteBtn.addEventListener('click', toggleMicMute);
   el.voiceIncomingBtn.addEventListener('click', toggleIncomingMute);
+  el.voiceSpeakerBtn.addEventListener('click', toggleSpeakerMode);
 
   el.retryConnectBtn.addEventListener('click', function () {
     connectToRoom(state.roomId);
@@ -3183,7 +3223,10 @@
     var callBtn = e.target.closest('[data-call-peer]');
     if (callBtn) {
       var callPeer = resolveCanonicalPeerId(callBtn.getAttribute('data-call-peer'));
-      if (callPeer && state.peers.has(callPeer) && !state.voiceSession.mode && !state.voiceStarting) { var cp = state.peers.get(callPeer); state.pendingCalls.add(callPeer); sendCallControl(callPeer, 'call-offer', { targetPeerId:callPeer }); showToast('Calling ' + cp.name + '…', 'info'); }
+      var callAction = callBtn.getAttribute('data-call-action');
+      if (callAction === 'accept') acceptIncomingCall(callPeer);
+      else if (callAction === 'decline') declineIncomingCall(callPeer);
+      else if (callAction === 'call' && callPeer && state.peers.has(callPeer) && !state.voiceSession.mode && !state.voiceStarting) { var cp = state.peers.get(callPeer); state.pendingCalls.add(callPeer); sendCallControl(callPeer, 'call-offer', { targetPeerId:callPeer }); showToast('Calling ' + cp.name + '…', 'info'); }
       return;
     }
     var btn = e.target.closest('[data-dm-peer]');
